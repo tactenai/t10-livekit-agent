@@ -14,6 +14,8 @@ import (
 	"sync"
 	"time"
 
+	"github.com/xiant10/t10-modkit/svcauth"
+
 	"t10-livekit-agent/internal/telemetry"
 )
 
@@ -51,7 +53,7 @@ type Client struct {
 
 	mu      sync.Mutex
 	tokens  map[string]*entry
-	service entry
+	service *svcauth.Source
 }
 
 // entry's mu is held across a mint, so a burst on one grant makes one request
@@ -74,7 +76,9 @@ func New(opts Options) (*Client, error) {
 		return nil, errors.New("authclient: AUTH_CLIENT_SECRET is required")
 	}
 	opts.URL = strings.TrimRight(opts.URL, "/")
-	return &Client{opts: opts, client: &http.Client{Timeout: requestTimeout}, tokens: map[string]*entry{}}, nil
+	client := &http.Client{Timeout: requestTimeout}
+	return &Client{opts: opts, client: client, tokens: map[string]*entry{},
+		service: svcauth.New(svcauth.Options{URL: opts.URL, ClientID: opts.ClientID, ClientSecret: opts.ClientSecret, HTTPClient: client})}, nil
 }
 
 // Token returns a valid delegated token for grantID. Each mint rechecks the
@@ -98,23 +102,13 @@ func (c *Client) Token(ctx context.Context, grantID string) (string, error) {
 	return token, nil
 }
 
-// ServiceToken returns this service's own token, which speaks for no user. It's
-// for t10-agent-control's routes, never for anything done during a call.
-func (c *Client) ServiceToken(ctx context.Context) (string, error) {
-	c.service.mu.Lock()
-	defer c.service.mu.Unlock()
-	if time.Until(c.service.expires) > renewBefore {
-		return c.service.token, nil
-	}
-	token, expires, err := c.exchange(ctx, map[string]string{
-		"grant_type": "client_credentials", "client_id": c.opts.ClientID, "client_secret": c.opts.ClientSecret,
-	})
-	if err != nil {
-		return "", err
-	}
-	c.service.token, c.service.expires = token, expires
-	return token, nil
-}
+// ServiceToken returns this service's own token, which speaks for no user,
+// from t10-modkit/svcauth. It's for t10-agent-control's routes, never for
+// anything done during a call.
+func (c *Client) ServiceToken(ctx context.Context) (string, error) { return c.service.Token(ctx) }
+
+// Tokens is ServiceToken as a token source, for t10-modkit's feed.
+func (c *Client) Tokens() svcauth.Tokens { return c.service }
 
 func (c *Client) entry(grantID string) *entry {
 	c.mu.Lock()

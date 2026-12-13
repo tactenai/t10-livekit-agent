@@ -133,7 +133,7 @@ func TestRouteControlKeepsTheLastGoodCopy(t *testing.T) {
 	// A bad document needs a new ETag to arrive at all, so start from none.
 	status.Store(0)
 	doc.Store(`{"pools":{}}`)
-	c.etag = ""
+	c.reader.ForgetETag()
 	if err := c.fetch(ctx); err == nil {
 		t.Fatal("a bad snapshot was taken")
 	}

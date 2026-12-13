@@ -221,10 +221,11 @@ with. The root `conversation.turn` span starts earlier, at the speech, and has
 all-in-one container bundling the OpenTelemetry Collector, Tempo (traces),
 Loki (logs), Prometheus/Mimir (metrics), and Grafana (unified UI at
 http://localhost:3002) alongside the agent. The containerized agent always
-exports to `otel-lgtm:4317` (also aliased as `otel-collector:4317`); the
-client (a separate, host-run module — see `../mac-client/CLAUDE.md`) exports to
-the same endpoint over its published host port (`localhost:4317`) via
-`OTEL_EXPORTER_OTLP_ENDPOINT`.
+exports over OTLP/HTTP to `http://otel-collector:4318` (`otel-lgtm` is the same container); the
+client (a separate, host-run module — see `../t10-mac-client/CLAUDE.md`) exports
+to it over OTLP/HTTP at its published host port (`http://localhost:4319`) via
+`OTEL_EXPORTER_OTLP_ENDPOINT`. Both set up export through
+`t10-modkit/telemetry/signals`.
 
 Grafana at http://localhost:3002 is pre-configured with all data sources:
 - **Loki** for Logs (queryable via LogQL, e.g. `{service_name="t10-agent"}`)

@@ -5,11 +5,16 @@ import (
 	"context"
 	"errors"
 	"log/slog"
+	"net/http"
+	"net/http/httptest"
+	"slices"
 	"strings"
 	"sync"
 	"testing"
 
 	"go.opentelemetry.io/otel"
+	sdkmetric "go.opentelemetry.io/otel/sdk/metric"
+	"go.opentelemetry.io/otel/sdk/metric/metricdata"
 	sdktrace "go.opentelemetry.io/otel/sdk/trace"
 	"go.opentelemetry.io/otel/sdk/trace/tracetest"
 )
@@ -192,4 +197,53 @@ func TestTurnSpans(t *testing.T) {
 	if root = span("conversation.turn"); root.SpanContext.TraceID().String() != id || !root.Parent.IsRemote() {
 		t.Errorf("turn did not continue the sender's trace: %+v", root.SpanContext)
 	}
+}
+
+// TestExportedMetricNames lists what this package exports as metrics, the
+// names Grafana's dashboards and alerts read, so moving the exporter onto
+// t10-modkit's telemetry/signals can't rename one.
+func TestExportedMetricNames(t *testing.T) {
+	reader := sdkmetric.NewManualReader()
+	prev := otel.GetMeterProvider()
+	otel.SetMeterProvider(sdkmetric.NewMeterProvider(sdkmetric.WithReader(reader)))
+	t.Cleanup(func() { otel.SetMeterProvider(prev) })
+
+	turn := StartTurn(context.Background(), TurnOptions{Mode: "voice"})
+	_, end := StartStage(turn.Context(), "stt")
+	end(nil)
+	turn.End("answered", nil)
+
+	var rm metricdata.ResourceMetrics
+	if err := reader.Collect(context.Background(), &rm); err != nil {
+		t.Fatal(err)
+	}
+	var got []string
+	for _, sm := range rm.ScopeMetrics {
+		for _, m := range sm.Metrics {
+			got = append(got, m.Name)
+		}
+	}
+	slices.Sort(got)
+	want := []string{"t10.stage.calls", "t10.stage.duration", "t10.turn.outcomes"}
+	if !slices.Equal(got, want) {
+		t.Fatalf("exported metrics %v, want %v", got, want)
+	}
+}
+
+func TestSetupOTelEndpoint(t *testing.T) {
+	if _, err := SetupOTel(context.Background(), "t10-test", "otel-collector:4317"); err == nil {
+		t.Fatal("an endpoint that isn't a URL was taken")
+	}
+	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) {}))
+	defer srv.Close()
+	prevM, prevT := otel.GetMeterProvider(), otel.GetTracerProvider()
+	t.Cleanup(func() { otel.SetMeterProvider(prevM); otel.SetTracerProvider(prevT) })
+	shutdown, err := SetupOTel(context.Background(), "t10-test", srv.URL)
+	if err != nil {
+		t.Fatal(err)
+	}
+	if _, real := otel.GetMeterProvider().(*sdkmetric.MeterProvider); !real {
+		t.Fatal("metrics aren't exported")
+	}
+	_ = shutdown(context.Background())
 }

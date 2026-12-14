@@ -7,7 +7,7 @@ import (
 	"sync/atomic"
 	"time"
 
-	"github.com/xiant10/t10-modkit/docsmcp"
+	"github.com/tactenai/t10-modkit/docsmcp"
 
 	repodocs "t10-livekit-agent/docs"
 )

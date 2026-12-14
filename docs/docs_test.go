@@ -3,7 +3,7 @@ package docs
 import (
 	"testing"
 
-	"github.com/xiant10/t10-modkit/docsmcp"
+	"github.com/tactenai/t10-modkit/docsmcp"
 )
 
 // The image serves these, so broken front matter must fail here, not at startup.

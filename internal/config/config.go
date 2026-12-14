@@ -8,7 +8,7 @@ import (
 	"strconv"
 	"strings"
 
-	"github.com/xiant10/t10-modkit/config"
+	"github.com/tactenai/t10-modkit/config"
 )
 
 // LoadDotEnv reads KEY=VALUE pairs from path into the process environment,

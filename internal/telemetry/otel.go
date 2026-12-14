@@ -4,8 +4,8 @@ import (
 	"context"
 	"fmt"
 
-	kittelemetry "github.com/xiant10/t10-modkit/telemetry"
-	"github.com/xiant10/t10-modkit/telemetry/signals"
+	kittelemetry "github.com/tactenai/t10-modkit/telemetry"
+	"github.com/tactenai/t10-modkit/telemetry/signals"
 )
 
 // SetupOTel wires endpoint (an OTLP/HTTP URL, such as http://collector:4318)

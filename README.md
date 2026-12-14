@@ -2,7 +2,7 @@
 
 A real-time voice agent written in Go: it joins [LiveKit](https://livekit.io) rooms and talks with people, streaming speech-to-text, an LLM and text-to-speech, and stops talking the moment the caller does.
 
-[![test](https://github.com/xiant10/t10-livekit-agent/actions/workflows/test.yml/badge.svg)](https://github.com/xiant10/t10-livekit-agent/actions/workflows/test.yml)
+[![test](https://github.com/tactenai/t10-livekit-agent/actions/workflows/test.yml/badge.svg)](https://github.com/tactenai/t10-livekit-agent/actions/workflows/test.yml)
 [![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
 ![Go](https://img.shields.io/badge/Go-1.27-00add8.svg)
 
@@ -14,7 +14,7 @@ A real-time voice agent written in Go: it joins [LiveKit](https://livekit.io) ro
 - **Bring your own models.** STT, LLM and TTS are interfaces. Adapters ship for any OpenAI-compatible LLM, OpenAI speech, and Alibaba DashScope / Qwen realtime speech.
 - **Transport-agnostic engine.** `internal/engine` handles turn taking, buffering and interruption with no WebRTC or LiveKit in it, so it's testable on its own.
 
-It is part of [t10](https://github.com/xiant10/t10-quickstart), a platform for running AI agents for a team, where it can also hand each turn to a full agent (`LLM_PROVIDER=agent_pi`). On its own it calls the LLM directly.
+It is part of [t10](https://github.com/tactenai/t10-quickstart), a platform for running AI agents for a team, where it can also hand each turn to a full agent (`LLM_PROVIDER=agent_pi`). On its own it calls the LLM directly.
 
 ## Quick start
 
@@ -22,7 +22,7 @@ You need Go 1.27.4 (an older Go downloads it), Docker for the LiveKit dev server
 
 ```bash
 brew install opus opusfile pkgconf      # Debian/Ubuntu: apt-get install libopus-dev libopusfile-dev pkg-config
-git clone https://github.com/xiant10/t10-livekit-agent && cd t10-livekit-agent
+git clone https://github.com/tactenai/t10-livekit-agent && cd t10-livekit-agent
 cp .env.example .env                    # then set, for OpenAI:
 #   STT_PROVIDER=openai  TTS_PROVIDER=openai
 #   OPENAI_BASE_URL=https://api.openai.com/v1  OPENAI_API_KEY=sk-...  OPENAI_MODEL=gpt-4.1-mini

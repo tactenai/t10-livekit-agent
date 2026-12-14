@@ -131,7 +131,9 @@ once. Redis being down stops new claims, and never ends a call under way.
   a stateful agent server that owns the conversation. Its session and an
   "admitted" callback travel on `ctx` (`provider/turn.go`), so a message can
   reach it while the previous reply is still running, which
-  `AGENT_PI_WHEN_BUSY` decides what to do with. See `docs/agent-pi-provider.md`.
+  `AGENT_WHEN_BUSY` decides what to do with. A call reaches its agent through
+  the same placement as a text client's: `AGENT_URL` (ai-gateway-agent), else
+  the routes, else `AGENT_URLS` (`placement.go`). See `docs/agent-pi-provider.md`.
 - **Transport**: implement `engine.ReplySink` (text) and
   `engine.AudioSource`/`engine.AudioSink` (live audio) the way
   `internal/livekit` does, translate the transport's native messages into

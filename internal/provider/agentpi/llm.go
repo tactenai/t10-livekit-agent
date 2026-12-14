@@ -43,7 +43,9 @@ func init() {
 		if err != nil {
 			return nil, err
 		}
-		return New(Options{URL: cfg.AgentPiURL, Replicas: replicas, RoutesFile: cfg.AgentRoutesFile, ControlURL: cfg.AgentControlURL, ControlCache: cfg.AgentControlCache, ServiceTokens: tokens, Tokens: tokens, Profile: cfg.AgentPiProfile, WhenBusy: cfg.AgentPiWhenBusy, SpeakProgress: cfg.AgentPiSpeakProgress})
+		return New(Options{Router: cfg.AgentURL, Replicas: replicas, DefaultAgent: cfg.AgentDefault, RoutesFile: cfg.AgentRoutesFile,
+			ControlURL: cfg.AgentControlURL, ControlCache: cfg.AgentControlCache, ServiceTokens: tokens, Tokens: tokens,
+			Profile: cfg.AgentProfile, WhenBusy: cfg.AgentWhenBusy, SpeakProgress: cfg.AgentSpeakProgress})
 	})
 }
 
@@ -58,6 +60,9 @@ const (
 const (
 	sessionHeader    = "Agent-Session-Id"
 	submissionHeader = "Agent-Submission-Id"
+	// methodHeader names a call's JSON-RPC method, which ai-gateway-agent
+	// routes on. A harness reached directly ignores it.
+	methodHeader = "Agent-Method"
 
 	defaultAdmissionTimeout = 10 * time.Second
 	// Three of agent-pi's 15-second keep-alives.
@@ -85,12 +90,19 @@ type TokenSource interface {
 }
 
 // Options configures New. The timeouts default when zero.
+//
+// A call reaches its agent through the same placement as a text client's.
+// Router is ai-gateway-agent's /agent, which places every call itself. Without
+// it, this worker places them from ControlURL's routes, RoutesFile, or Replicas,
+// in that order: sources don't fall through to each other.
 type Options struct {
-	URL string
-	// Replicas maps a session ID's prefix to its replica's URL. URL takes the rest.
-	Replicas map[string]string
-	// RoutesFile is a routing document. When set, Replicas isn't read: sources
-	// don't fall through to each other.
+	Router string
+	// Replicas maps a session ID's prefix, <pool>.<replica>, to its replica's
+	// URL (AGENT_URLS). Each pool is an agent of its own, and DefaultAgent
+	// names the one new calls go to when there are several.
+	Replicas     map[string]string
+	DefaultAgent string
+	// RoutesFile is a routing document.
 	RoutesFile string
 	// ControlURL is t10-agent-control, followed in the background. When set,
 	// RoutesFile and Replicas aren't read. ServiceTokens signs in to it.
@@ -119,6 +131,7 @@ type LLM struct {
 	client *http.Client
 
 	routes   routeSource
+	static   *table // from Replicas, when nothing is followed
 	mu       sync.Mutex
 	sessions map[string]*session
 }
@@ -134,16 +147,13 @@ type session struct {
 }
 
 func New(opts Options) (*LLM, error) {
-	if opts.URL == "" {
-		return nil, errors.New("agentpi: AGENT_PI_URL is required")
-	}
 	if opts.Tokens == nil {
 		return nil, errors.New("agentpi: a token source is required")
 	}
 	switch opts.WhenBusy {
 	case WhenBusyAuto, WhenBusyInterrupt, WhenBusySteer, WhenBusyFollowUp:
 	default:
-		return nil, fmt.Errorf("agentpi: AGENT_PI_WHEN_BUSY must be %s, %s, %s or %s, got %q",
+		return nil, fmt.Errorf("agentpi: AGENT_WHEN_BUSY must be %s, %s, %s or %s, got %q",
 			WhenBusyAuto, WhenBusyInterrupt, WhenBusySteer, WhenBusyFollowUp, opts.WhenBusy)
 	}
 	if opts.AdmissionTimeout == 0 {
@@ -159,19 +169,27 @@ func New(opts Options) (*LLM, error) {
 	transport.ResponseHeaderTimeout = opts.AdmissionTimeout
 	// No Client.Timeout: it would cover the whole body, and a tool round can
 	// legitimately outlast it. The idle watchdog in follow bounds the stream.
-	var routes routeSource
-	if opts.ControlURL != "" {
+	l := &LLM{opts: opts, client: &http.Client{Transport: transport}, sessions: map[string]*session{}}
+	switch {
+	case opts.Router != "":
+	case opts.ControlURL != "":
 		followed := newRouteControl(opts.ControlURL, opts.ControlCache, opts.ServiceTokens)
 		go followed.follow(context.Background())
-		routes = followed
-	} else if opts.RoutesFile != "" {
+		l.routes = followed
+	case opts.RoutesFile != "":
 		file, err := openRouteFile(opts.RoutesFile, time.Now)
 		if err != nil {
 			return nil, err
 		}
-		routes = file
+		l.routes = file
+	default:
+		static, err := tableOfReplicas(opts.Replicas, opts.DefaultAgent)
+		if err != nil {
+			return nil, err
+		}
+		l.static = static
 	}
-	return &LLM{opts: opts, client: &http.Client{Transport: transport}, routes: routes, sessions: map[string]*session{}}, nil
+	return l, nil
 }
 
 // ChatStream submits the unsent user messages in msgs and streams the reply.
@@ -216,7 +234,7 @@ func (l *LLM) ChatStream(ctx context.Context, msgs []provider.Message, onToken f
 	// fails, until the next submission. Withdraw it and submit it again, once.
 	s.mu.Lock()
 	if errors.Is(err, errStuck) {
-		err = l.rpc(ctx, "session.cancel", map[string]any{"sessionId": s.id}, nil)
+		err = l.rpc(ctx, "", s.id, "session.cancel", map[string]any{"sessionId": s.id}, nil)
 	} else {
 		err = nil
 	}
@@ -343,47 +361,142 @@ func (l *LLM) openSession(ctx context.Context, s *session) error {
 		return nil
 	}
 	key := provider.SessionNameFrom(ctx)
-	var list struct {
-		Sessions []struct {
-			SessionID string         `json:"sessionId"`
-			Profile   string         `json:"profile"`
-			Metadata  map[string]any `json:"metadata"`
-		} `json:"sessions"`
-	}
-	if err := l.rpc(ctx, "session.list", map[string]any{}, &list); err != nil {
+	sessions, err := l.listSessions(ctx)
+	if err != nil {
 		return err
 	}
-	for _, info := range list.Sessions {
+	for _, info := range sessions {
 		if info.Profile == l.opts.Profile && info.Metadata["identity"] == key {
 			s.id = info.SessionID
 			return nil
+		}
+	}
+	target := l.opts.Router
+	if target == "" {
+		t, err := l.table()
+		if err != nil {
+			return err
+		}
+		tenant, user, err := l.caller(ctx)
+		if err != nil {
+			return err
+		}
+		if target, err = t.place(tenant, user); err != nil {
+			return err
 		}
 	}
 	var created struct {
 		SessionID string `json:"sessionId"`
 	}
 	params := map[string]any{"profile": l.opts.Profile, "metadata": map[string]any{"identity": key}}
-	if err := l.rpc(ctx, "session.create", params, &created); err != nil {
-		return err
+	if err := l.rpc(ctx, target, "", "session.create", params, &created); err != nil {
+		return noAgent(err)
 	}
 	s.id = created.SessionID
 	return nil
 }
 
-// urlFor picks the replica a session lives on. A session ID is
-// <agent>.<replica>.<n>, and a session stays on its replica for life, so
-// everything before the last dot names it. A new session goes to URL.
-func (l *LLM) urlFor(sessionID string) string {
-	replicas := l.opts.Replicas
-	if l.routes != nil {
-		replicas = l.routes.current()
+// listedSession is one row of session.list.
+type listedSession struct {
+	SessionID string         `json:"sessionId"`
+	Profile   string         `json:"profile"`
+	Metadata  map[string]any `json:"metadata"`
+}
+
+// listSessions lists the caller's sessions: through the router, which asks
+// every pool the caller's routes allow, or by asking those pools here, at once.
+func (l *LLM) listSessions(ctx context.Context) ([]listedSession, error) {
+	var targets []string
+	if l.opts.Router != "" {
+		targets = []string{l.opts.Router}
+	} else {
+		t, err := l.table()
+		if err != nil {
+			return nil, err
+		}
+		tenant, user, err := l.caller(ctx)
+		if err != nil {
+			return nil, err
+		}
+		targets = t.listTargets(tenant, user)
+	}
+	type page struct {
+		Sessions []listedSession `json:"sessions"`
+	}
+	pages := make([]page, len(targets))
+	errs := make([]error, len(targets))
+	var wg sync.WaitGroup
+	for i, target := range targets {
+		wg.Add(1)
+		go func() {
+			defer wg.Done()
+			errs[i] = l.rpc(ctx, target, "", "session.list", map[string]any{}, &pages[i])
+		}()
+	}
+	wg.Wait()
+	var out []listedSession
+	for i := range pages {
+		if errs[i] != nil {
+			// One pool down mustn't stop a call: a session it holds is
+			// missed, and a new one is created instead.
+			if len(targets) == 1 {
+				return nil, noAgent(errs[i])
+			}
+			continue
+		}
+		out = append(out, pages[i].Sessions...)
+	}
+	return out, nil
+}
+
+// noAgent marks the router's refusals that mean no agent can take this call:
+// none the tenant may use, or none with a pool that takes calls.
+func noAgent(err error) error {
+	var refused *refusedError
+	if errors.As(err, &refused) && (refused.status == http.StatusForbidden || refused.status == http.StatusServiceUnavailable) {
+		return fmt.Errorf("%w: %v", provider.ErrNoAgent, err)
+	}
+	return err
+}
+
+// table is the routing table placement reads.
+func (l *LLM) table() (*table, error) {
+	if l.routes == nil {
+		return l.static, nil
+	}
+	if t := l.routes.current(); t != nil {
+		return t, nil
+	}
+	return nil, errors.New("agentpi: no routes yet")
+}
+
+// caller is the tenant and person the turn's grant speaks for.
+func (l *LLM) caller(ctx context.Context) (tenant, user string, err error) {
+	token, err := l.opts.Tokens.Token(ctx, provider.GrantFrom(ctx))
+	if err != nil {
+		return "", "", err
+	}
+	tenant, user = caller(token)
+	return tenant, user, nil
+}
+
+// urlFor is where a session's calls go: the router, or the replica the
+// session lives on. A session ID is <pool>.<replica>.<n>, and a session stays
+// on its replica for life, so everything before the last dot names it.
+func (l *LLM) urlFor(sessionID string) (string, error) {
+	if l.opts.Router != "" {
+		return l.opts.Router, nil
+	}
+	t, err := l.table()
+	if err != nil {
+		return "", err
 	}
 	if at := strings.LastIndex(sessionID, "."); at > 0 {
-		if url, ok := replicas[sessionID[:at]]; ok {
-			return url
+		if url, ok := t.replicas[sessionID[:at]]; ok {
+			return url, nil
 		}
 	}
-	return l.opts.URL
+	return "", fmt.Errorf("agentpi: no replica serves session %q", sessionID)
 }
 
 // parseReplicas reads AGENT_URLS: name=url pairs, as in workbench, where a name
@@ -433,14 +546,18 @@ func (l *LLM) submit(ctx context.Context, s *session, input, note string) (*http
 	if err != nil {
 		return nil, fmt.Errorf("agentpi: marshal %s: %w", method, err)
 	}
+	target, err := l.urlFor(s.id)
+	if err != nil {
+		return nil, err
+	}
 	var resp *http.Response
 	for attempt := 0; attempt < 2; attempt++ {
 		var req *http.Request
-		req, err = http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodPost, l.urlFor(s.id), bytes.NewReader(body))
+		req, err = http.NewRequestWithContext(context.WithoutCancel(ctx), http.MethodPost, target, bytes.NewReader(body))
 		if err != nil {
 			return nil, fmt.Errorf("agentpi: build %s: %w", method, err)
 		}
-		if err := l.setHeaders(context.WithoutCancel(ctx), req, s.id, "application/json, text/event-stream"); err != nil {
+		if err := l.setHeaders(context.WithoutCancel(ctx), req, s.id, method, "application/json, text/event-stream"); err != nil {
 			return nil, err
 		}
 		setTraceparent(ctx, req)
@@ -463,19 +580,25 @@ func (l *LLM) submit(ctx context.Context, s *session, input, note string) (*http
 }
 
 // rpc makes one JSON call, decoding its result into out when out is not nil.
-// Like admission, it runs to the end whatever happens to ctx.
-func (l *LLM) rpc(ctx context.Context, method string, params map[string]any, out any) error {
+// A call about a session goes where the session lives; one without goes to
+// target. Like admission, it runs to the end whatever happens to ctx.
+func (l *LLM) rpc(ctx context.Context, target, sessionID, method string, params map[string]any, out any) error {
 	body, err := json.Marshal(map[string]any{"jsonrpc": "2.0", "id": 1, "method": method, "params": params})
 	if err != nil {
 		return fmt.Errorf("agentpi: marshal %s: %w", method, err)
 	}
+	if sessionID != "" {
+		if target, err = l.urlFor(sessionID); err != nil {
+			return err
+		}
+	}
 	ctx, cancel := context.WithTimeout(context.WithoutCancel(ctx), l.opts.AdmissionTimeout)
 	defer cancel()
-	req, err := http.NewRequestWithContext(ctx, http.MethodPost, l.opts.URL, bytes.NewReader(body))
+	req, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return fmt.Errorf("agentpi: build %s: %w", method, err)
 	}
-	if err := l.setHeaders(ctx, req, "", "application/json"); err != nil {
+	if err := l.setHeaders(ctx, req, sessionID, method, "application/json"); err != nil {
 		return err
 	}
 	setTraceparent(ctx, req)
@@ -502,13 +625,14 @@ func (l *LLM) rpc(ctx context.Context, method string, params map[string]any, out
 	return nil
 }
 
-func (l *LLM) setHeaders(ctx context.Context, req *http.Request, sessionID, accept string) error {
+func (l *LLM) setHeaders(ctx context.Context, req *http.Request, sessionID, method, accept string) error {
 	token, err := l.opts.Tokens.Token(ctx, provider.GrantFrom(ctx))
 	if err != nil {
 		return err
 	}
 	req.Header.Set("Content-Type", "application/json")
 	req.Header.Set("Accept", accept)
+	req.Header.Set(methodHeader, method)
 	req.Header.Set("Authorization", "Bearer "+token)
 	if sessionID != "" {
 		req.Header.Set(sessionHeader, sessionID)

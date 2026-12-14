@@ -47,10 +47,10 @@ services:
       # the LIVEKIT_URL in .env (ws://localhost:8890) is for processes
       # running on the host, like cmd/testclient.
       LIVEKIT_URL: ws://livekit-server:7880
-      # agent-pi and the auth service run in their own Compose stacks, on the
-      # host. .env's AGENT_PI_URL and AUTH_URL say localhost, which in here is
+      # The agent and the auth service run in their own Compose stacks, on the
+      # host. .env's AGENT_URL and AUTH_URL say localhost, which in here is
       # this container, so these are separate settings.
-      AGENT_PI_URL: "${AGENT_PI_DOCKER_URL:-http://host.docker.internal:9800/agent}"
+      AGENT_URL: "${AGENT_DOCKER_URL:-http://host.docker.internal:9800/agent}"
       AUTH_URL: "${AUTH_DOCKER_URL:-http://host.docker.internal:8081}"
       AUTH_CLIENT_SECRET: "${AUTH_CLIENT_SECRET:-${AUTH_LIVEKIT_AGENT_SECRET:-dev-only-t10-livekit-agent-secret-change-me}}"
       # Overrides any OTEL_EXPORTER_OTLP_ENDPOINT in .env — the containerized

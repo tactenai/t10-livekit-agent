@@ -15,7 +15,7 @@ call. Date: October 30, 2026.
 Adds an `agent_pi` LLM provider. Each message is one Streamable HTTP request
 to agent-pi, answered by a stream. A message that arrives while the agent is
 working **interrupts** it by default, except that running tools finish first.
-`AGENT_PI_WHEN_BUSY` can change this to `interrupt`, `steer` or `followUp`.
+`AGENT_WHEN_BUSY` can change this to `interrupt`, `steer` or `followUp`.
 
 ## Summary
 
@@ -221,9 +221,39 @@ blank-imported from `cmd/t10-livekit-agent/main.go`.
 | Env var | Default | Meaning |
 |---|---|---|
 | `LLM_PROVIDER` | `openai_compat` | Set to `agent_pi` to enable |
-| `AGENT_PI_URL` | `http://localhost:9800/agent` | Endpoint |
-| `AGENT_PI_PROFILE` | `voice` | Profile for new sessions |
-| `AGENT_PI_WHEN_BUSY` | `auto` | `auto`, `interrupt`, `steer`, or `followUp` |
+| `AGENT_URL` | | ai-gateway-agent's `/agent`, which lists and places every call |
+| `AGENT_CONTROL_URL`, `AGENT_ROUTES_FILE`, `AGENT_URLS` | | Without `AGENT_URL`, where this worker reads routes to place calls itself, in that order |
+| `AGENT_DEFAULT` | | The pool new calls go to when `AGENT_URLS` names several |
+| `AGENT_PROFILE` | `voice` | Profile for new sessions |
+| `AGENT_WHEN_BUSY` | `auto` | `auto`, `interrupt`, `steer`, or `followUp` |
+| `AGENT_SPEAK_PROGRESS` | `true` | Say the agent's acknowledgement and "still working" |
+
+The `AGENT_PI_*` names were renamed `AGENT_*`, and `AGENT_PI_URL`, a fixed
+harness, is gone: a start with any of them set fails, naming what replaced it.
+The provider keeps its registered name `agent_pi`, a stored config value.
+
+### Placement
+
+A call reaches its agent through the same placement as a text client's, so a
+tenant routed to Ti talks to Ti on a call too.
+
+- **Through the router.** With `AGENT_URL`, every request goes to
+  ai-gateway-agent with an `Agent-Method` header, and a session's requests also
+  carry `Agent-Session-Id`. The router lists the caller's sessions across their
+  pools and places a new one. A call's token carries the trigger `voice`, so the
+  router places it only on a pool with the `voice` capability.
+- **Placed here.** Without it, the worker reads t10-agent-control's routes, a
+  routing document, or `AGENT_URLS`, and does what the router does
+  (`placement.go`): `session.list` asks every pool the caller's agent lists, at
+  once, and `session.create` goes to the pool the caller's routes choose, then a
+  replica by rendezvous hashing of tenant and person, read from the call's
+  token. The pool must have the `voice` capability, except from `AGENT_URLS`,
+  which claims none. Every later request goes to the replica the session ID
+  names (`<pool>.<replica>.<n>`).
+
+When no agent the caller may use has a pool that takes calls, no session is
+created anywhere, and the caller hears "Sorry, no agent can take this call."
+(`provider.ErrNoAgent`).
 | `AUTH_URL` | `http://localhost:8081` | Auth service |
 | `AUTH_CLIENT_ID` | `t10-livekit-agent` | This agent's service account |
 | `AUTH_CLIENT_SECRET` | | Its secret, required |
@@ -235,7 +265,7 @@ expires. Each mint rechecks the user at the auth service, so a removed user's ca
 stops within one token's lifetime. A participant with no grant gets no reply, and
 the turn fails with a clear error. agent-pi needs `AUTH_KIND=jwt`.
 
-`AGENT_PI_WHEN_BUSY` applies to live calls and to text and voice messages alike.
+`AGENT_WHEN_BUSY` applies to live calls and to text and voice messages alike.
 An unknown value fails at startup.
 
 | Mode | Request sent for every message |
@@ -584,7 +614,10 @@ What `auto` still costs:
 | Case | Expected |
 |---|---|
 | Idle first message, each mode | Placed at once, streams, returns the text |
-| Unknown `AGENT_PI_WHEN_BUSY` | Startup fails |
+| Unknown `AGENT_WHEN_BUSY` | Startup fails |
+| `AGENT_PI_URL` or another `AGENT_PI_*` set | Startup fails, naming the replacement |
+| A new call, routes send its tenant to pool `ti` | Created on `ti`, its ID names the pool |
+| The only routed pool lacks `voice` | No session created; the caller hears no agent can take the call |
 | Interrupt during text | A returns `ErrSuperseded` with partial text, B gets only its own answer |
 | Interrupt during tools | A returns `ErrSuperseded`, B gets the new answer |
 | `auto` during tools | The tool finishes, the model sees its result and the new message |

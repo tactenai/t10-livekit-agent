@@ -13,6 +13,10 @@ const InterruptedMarker = " [interrupted]"
 // a failure: ChatStream returns it with the text delivered so far.
 var ErrSuperseded = errors.New("provider: superseded by a newer message")
 
+// ErrNoAgent means no agent the caller may use can take this call: none is
+// routed for them, or none of its pools takes calls. The caller is told so.
+var ErrNoAgent = errors.New("provider: no agent can take this call")
+
 type (
 	sessionKey      struct{}
 	sessionNameKey  struct{}

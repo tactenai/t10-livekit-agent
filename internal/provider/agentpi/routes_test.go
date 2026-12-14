@@ -27,23 +27,23 @@ func TestRouteFileFollowsChangesAndKeepsTheLastGood(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := f.current()["sales-codex.r0"]; got != "http://b:9820/agent" {
+	if got := replicaOf(f.current(), "sales-codex.r0"); got != "http://b:9820/agent" {
 		t.Fatalf("replica = %q", got)
 	}
 
 	write(`{"pools":{"new":{"replicas":{"r0":"http://c:1"}}}}`)
-	if _, ok := f.current()["new.r0"]; ok {
+	if replicaOf(f.current(), "new.r0") != "" {
 		t.Fatal("read the file again before the refresh was due")
 	}
 	now = now.Add(routesRefresh)
-	if got := f.current()["new.r0"]; got != "http://c:1/agent" {
+	if got := replicaOf(f.current(), "new.r0"); got != "http://c:1/agent" {
 		t.Fatalf("after a change, replica = %q", got)
 	}
 
 	for _, bad := range []string{"{", `{"pools":{}}`, `{"pools":{"p":{"replicas":{"r":"nowhere"}}}}`} {
 		write(bad)
 		now = now.Add(routesRefresh)
-		if got := f.current()["new.r0"]; got == "" {
+		if got := replicaOf(f.current(), "new.r0"); got == "" {
 			t.Fatalf("%q replaced good routes", bad)
 		}
 	}
@@ -51,7 +51,7 @@ func TestRouteFileFollowsChangesAndKeepsTheLastGood(t *testing.T) {
 		t.Fatal(err)
 	}
 	now = now.Add(routesRefresh)
-	if got := f.current()["new.r0"]; got == "" {
+	if got := replicaOf(f.current(), "new.r0"); got == "" {
 		t.Fatal("a missing file replaced good routes")
 	}
 }
@@ -67,16 +67,24 @@ func TestSessionsRouteThroughTheRoutesFile(t *testing.T) {
 	if err := os.WriteFile(path, []byte(routesDoc), 0o600); err != nil {
 		t.Fatal(err)
 	}
-	l, err := New(Options{URL: "http://default/agent", RoutesFile: path, Tokens: fixedToken("token"), WhenBusy: WhenBusyAuto})
+	l, err := New(Options{RoutesFile: path, Tokens: fixedToken("token"), WhenBusy: WhenBusyAuto})
 	if err != nil {
 		t.Fatal(err)
 	}
-	if got := l.urlFor("sales.r0.7"); got != "http://a:9810/agent" {
-		t.Fatalf("urlFor = %q", got)
+	if got, err := l.urlFor("sales.r0.7"); err != nil || got != "http://a:9810/agent" {
+		t.Fatalf("urlFor = %q, %v", got, err)
 	}
-	if got := l.urlFor("nobody.r0.7"); got != "http://default/agent" {
+	if got, err := l.urlFor("nobody.r0.7"); err == nil {
 		t.Fatalf("an unknown prefix went to %q", got)
 	}
+}
+
+// replicaOf is a table's endpoint for a session prefix, or "" without one.
+func replicaOf(t *table, prefix string) string {
+	if t == nil {
+		return ""
+	}
+	return t.replicas[prefix]
 }
 
 type fixedServiceToken string
@@ -111,7 +119,7 @@ func TestRouteControlKeepsTheLastGoodCopy(t *testing.T) {
 	if err := c.fetch(ctx); err != nil {
 		t.Fatal(err)
 	}
-	if got := c.current()["sales.r0"]; got != "http://a:9810/agent" {
+	if got := replicaOf(c.current(), "sales.r0"); got != "http://a:9810/agent" {
 		t.Fatalf("replica: %q", got)
 	}
 	if err := c.fetch(ctx); err != nil {
@@ -122,11 +130,11 @@ func TestRouteControlKeepsTheLastGoodCopy(t *testing.T) {
 	if err := c.fetch(ctx); err == nil {
 		t.Fatal("no error from an outage")
 	}
-	if got := c.current()["sales.r0"]; got == "" {
+	if got := replicaOf(c.current(), "sales.r0"); got == "" {
 		t.Fatal("an outage lost the routes, which would drop live calls")
 	}
 	// A worker that restarts during the outage starts from its copy on disk.
-	if got := newRouteControl(server.URL, cache, fixedServiceToken("service")).current()["sales.r0"]; got != "http://a:9810/agent" {
+	if got := replicaOf(newRouteControl(server.URL, cache, fixedServiceToken("service")).current(), "sales.r0"); got != "http://a:9810/agent" {
 		t.Fatalf("after a restart during an outage: %q", got)
 	}
 
@@ -137,7 +145,7 @@ func TestRouteControlKeepsTheLastGoodCopy(t *testing.T) {
 	if err := c.fetch(ctx); err == nil {
 		t.Fatal("a bad snapshot was taken")
 	}
-	if got := c.current()["sales.r0"]; got == "" {
+	if got := replicaOf(c.current(), "sales.r0"); got == "" {
 		t.Fatal("a bad snapshot lost the routes")
 	}
 }

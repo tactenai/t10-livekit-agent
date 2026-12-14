@@ -9,5 +9,5 @@ workloads:
     logs: {format: text, ids: [session_id, turn_id, trace_id, room]}
     depends_on: [livekit, auth-server]
     profiles: [light, standard, full]
-    settings: [LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, AGENT_PI_URL, AGENT_URLS, AGENT_CONTROL_URL, DASHSCOPE_API_KEY, OPENAI_API_KEY, LLM_PROVIDER]
+    settings: [LIVEKIT_URL, LIVEKIT_API_KEY, LIVEKIT_API_SECRET, AGENT_URL, AGENT_URLS, AGENT_CONTROL_URL, DASHSCOPE_API_KEY, OPENAI_API_KEY, LLM_PROVIDER]
     playbooks: [voice-call-no-audio]

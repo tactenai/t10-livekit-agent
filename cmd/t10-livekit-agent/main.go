@@ -53,6 +53,10 @@ func main() {
 		slog.Error("failed to load .env", "path", *envPath, "err", err)
 		os.Exit(1)
 	}
+	if err := config.Check(); err != nil {
+		slog.Error("configuration", "err", err)
+		os.Exit(1)
+	}
 	cfg := config.Load()
 
 	logOutput := io.Writer(os.Stderr)

@@ -131,6 +131,15 @@ or at 4s regardless. Segments are transcribed independently and joined. If the
 socket can't open or fails, `Commit` falls back to one `/audio/transcriptions`
 request for the whole utterance.
 
+`LLM_PROVIDER=agent_pi` (`internal/provider/agentpi`) runs each turn on a t10
+agent instead, which keeps the conversation. A call reaches its agent through
+the same placement as a text client's, never a fixed harness: through
+ai-gateway-agent at `AGENT_URL`, which lists and places, or, without it, by
+the same rules read from t10-agent-control's routes, a routing document or
+`AGENT_URLS`. A new call needs a pool with the `voice` capability; when the
+caller's routes have none, no session is created and the caller hears that no
+agent can take the call. See `agent-pi-provider.md`, "Placement".
+
 **Transport** — swap LiveKit for something else (a raw WebSocket server, a
 Twilio Media Stream, a different WebRTC SFU) by implementing three small
 interfaces:

@@ -911,7 +911,7 @@ func (l *LiveCallController) streamAndSynthesize(
 			if ctx.Err() == nil {
 				// Silence is the failure mode: say so, whatever was said before it.
 				queue(chunker.flush())
-				queue(failureSpeech(convo))
+				queue(failureSpeech(convo, err))
 			}
 		}
 		return err
@@ -939,7 +939,8 @@ func (l *LiveCallController) greeting(ctx context.Context, _ *Conversation, onTo
 
 // failureSpeech is the reason a caller hears when no answer is coming, in the
 // language they last spoke. Provider details stay in the log.
-func failureSpeech(convo *Conversation) string {
+func failureSpeech(convo *Conversation, err error) string {
+	noAgent := errors.Is(err, provider.ErrNoAgent)
 	history := convo.Snapshot()
 	for i := len(history) - 1; i >= 0; i-- {
 		if history[i].Role != "user" {
@@ -947,10 +948,16 @@ func failureSpeech(convo *Conversation) string {
 		}
 		for _, r := range history[i].Content {
 			if unicode.Is(unicode.Han, r) {
+				if noAgent {
+					return "抱歉，现在没有可以接听电话的助手。"
+				}
 				return "抱歉，我现在无法回答，请稍后再试。"
 			}
 		}
 		break
+	}
+	if noAgent {
+		return "Sorry, no agent can take this call."
 	}
 	return "Sorry, I can't answer that right now. Please try again."
 }

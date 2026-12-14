@@ -40,7 +40,7 @@ func greetServer(t *testing.T, answer func(w http.ResponseWriter, params map[str
 		}
 	}))
 	t.Cleanup(srv.Close)
-	l, err := New(Options{URL: srv.URL, Tokens: fixedToken("token"), Profile: "voice", WhenBusy: WhenBusyAuto, AdmissionTimeout: time.Second})
+	l, err := New(Options{Router: srv.URL, Tokens: fixedToken("token"), Profile: "voice", WhenBusy: WhenBusyAuto, AdmissionTimeout: time.Second})
 	if err != nil {
 		t.Fatal(err)
 	}

@@ -164,7 +164,7 @@ func (s *server) count(method string) int {
 func newLLM(t *testing.T, s *server, whenBusy string) *LLM {
 	t.Helper()
 	l, err := New(Options{
-		URL: s.srv.URL, Tokens: fixedToken("token"), Profile: "voice", WhenBusy: whenBusy,
+		Router: s.srv.URL, Tokens: fixedToken("token"), Profile: "voice", WhenBusy: whenBusy,
 		AdmissionTimeout: 2 * time.Second, IdleTimeout: 2 * time.Second, StuckGrace: 20 * time.Millisecond,
 	})
 	if err != nil {
@@ -228,10 +228,10 @@ func waitDelivered(t *testing.T, l *LLM) {
 }
 
 func TestNewValidates(t *testing.T) {
-	if _, err := New(Options{URL: "http://x", Tokens: fixedToken("t"), WhenBusy: "barge"}); err == nil || !strings.Contains(err.Error(), "AGENT_PI_WHEN_BUSY") {
+	if _, err := New(Options{Router: "http://x", Tokens: fixedToken("t"), WhenBusy: "barge"}); err == nil || !strings.Contains(err.Error(), "AGENT_WHEN_BUSY") {
 		t.Fatalf("unknown WhenBusy: err = %v", err)
 	}
-	if _, err := New(Options{URL: "http://x", WhenBusy: WhenBusyInterrupt}); err == nil {
+	if _, err := New(Options{Router: "http://x", WhenBusy: WhenBusyInterrupt}); err == nil {
 		t.Fatal("missing token: want an error")
 	}
 }
@@ -759,7 +759,7 @@ func TestEveryCallerReachesAgentPiWithTheirOwnToken(t *testing.T) {
 	}))
 	defer srv.Close()
 	tokens := &recordingTokens{}
-	l, err := New(Options{URL: srv.URL, Tokens: tokens, Profile: "voice", WhenBusy: WhenBusyAuto})
+	l, err := New(Options{Router: srv.URL, Tokens: tokens, Profile: "voice", WhenBusy: WhenBusyAuto})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -779,7 +779,7 @@ func TestATokenFailureFailsTheTurnBeforeAnythingIsSent(t *testing.T) {
 	srv := httptest.NewServer(http.HandlerFunc(func(http.ResponseWriter, *http.Request) { requests.Add(1) }))
 	defer srv.Close()
 	stopped := errors.New("grant stopped")
-	l, err := New(Options{URL: srv.URL, Tokens: &recordingTokens{err: stopped}, Profile: "voice", WhenBusy: WhenBusyAuto})
+	l, err := New(Options{Router: srv.URL, Tokens: &recordingTokens{err: stopped}, Profile: "voice", WhenBusy: WhenBusyAuto})
 	if err != nil {
 		t.Fatal(err)
 	}
@@ -920,20 +920,28 @@ func TestUrlForRoutesASessionToItsReplica(t *testing.T) {
 	if err != nil {
 		t.Fatal(err)
 	}
-	l, err := New(Options{URL: "http://default/agent", Replicas: replicas, Tokens: fixedToken("token"), WhenBusy: WhenBusyAuto})
+	l, err := New(Options{Replicas: replicas, Tokens: fixedToken("token"), WhenBusy: WhenBusyAuto})
 	if err != nil {
 		t.Fatal(err)
 	}
 	cases := map[string]string{
 		"assistant.r1.7": "http://b:9800/agent",
 		"assistant.r0.7": "http://a:9800/agent",
-		"assistant.r9.7": "http://default/agent",
-		"":               "http://default/agent",
+		"assistant.r9.7": "",
+		"":               "",
 	}
 	for session, want := range cases {
-		if got := l.urlFor(session); got != want {
+		if got, _ := l.urlFor(session); got != want {
 			t.Errorf("urlFor(%q) = %q, want %q", session, got, want)
 		}
+	}
+	// Through the router, every call goes to it.
+	r, err := New(Options{Router: "http://router/agent", Replicas: replicas, Tokens: fixedToken("token"), WhenBusy: WhenBusyAuto})
+	if err != nil {
+		t.Fatal(err)
+	}
+	if got, _ := r.urlFor("assistant.r1.7"); got != "http://router/agent" {
+		t.Errorf("through the router: %q", got)
 	}
 }
 

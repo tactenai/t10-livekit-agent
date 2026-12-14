@@ -41,7 +41,7 @@ addresses them as follows:
   callback order, not a guarantee about two simultaneous sends' network order.
   With `LLM_PROVIDER=agent_pi` the queue holds only until the provider admits the
   input, so a second message reaches agent-pi during the first reply. Messages
-  still enter in order, and `AGENT_PI_WHEN_BUSY` decides what happens to that
+  still enter in order, and `AGENT_WHEN_BUSY` decides what happens to that
   reply. With the default, `auto`, it stops where it was and finishes `done`, unless
   tools are running: those finish first.
   See [`agent-pi-provider.md`](agent-pi-provider.md).

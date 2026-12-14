@@ -3,11 +3,9 @@ package agentpi
 import (
 	"bytes"
 	"context"
-	"encoding/json"
 	"fmt"
 	"log/slog"
 	"net/http"
-	"net/url"
 	"os"
 	"strings"
 	"sync"
@@ -26,9 +24,9 @@ const (
 	instanceHeader = "T10-Router-Instance"
 )
 
-// routeSource answers which replica each session ID prefix means.
+// routeSource answers with the current routing table, or nil before the first.
 type routeSource interface {
-	current() map[string]string
+	current() *table
 }
 
 // ServiceTokens gets this service's own token. *authclient.Client is the real one.
@@ -41,7 +39,7 @@ type ServiceTokens interface {
 // a worker that restarts while control is down still routes. Past 15 minutes
 // without an answer it logs "control feed stale".
 type routeControl struct {
-	reader *feed.Reader[map[string]string]
+	reader *feed.Reader[*table]
 }
 
 func newRouteControl(base, cache string, tokens ServiceTokens) *routeControl {
@@ -49,10 +47,10 @@ func newRouteControl(base, cache string, tokens ServiceTokens) *routeControl {
 	if err != nil {
 		instance = "unknown"
 	}
-	c := &routeControl{reader: &feed.Reader[map[string]string]{
+	c := &routeControl{reader: &feed.Reader[*table]{
 		Name: "routes", URL: strings.TrimRight(base, "/") + "/v1/routes", Cache: cache, Interval: routesRefresh,
 		Tokens: svcauth.Func(tokens.ServiceToken), HTTP: &http.Client{Timeout: controlTimeout},
-		Header: http.Header{instanceHeader: {instance}}, Decode: replicasOfRoutes,
+		Header: http.Header{instanceHeader: {instance}}, Decode: parseTable,
 	}}
 	c.reader.LoadCopy()
 	return c
@@ -74,25 +72,21 @@ func (c *routeControl) follow(ctx context.Context) {
 
 func (c *routeControl) fetch(ctx context.Context) error { return c.reader.Fetch(ctx) }
 
-func (c *routeControl) current() map[string]string {
-	replicas, _ := c.reader.Get()
-	if replicas == nil {
-		return map[string]string{}
-	}
-	return replicas
+func (c *routeControl) current() *table {
+	t, _ := c.reader.Get()
+	return t
 }
 
 // routeFile follows a routing document, the file ai-gateway-agent also reads, so a
-// new pool is one edit. Only the replicas matter here: a client creates a
-// conversation before calling, so voice only finds sessions and places nothing.
+// new pool is one edit.
 type routeFile struct {
 	path string
 	now  func() time.Time
 
-	mu       sync.Mutex
-	replicas map[string]string
-	raw      []byte
-	read     time.Time
+	mu    sync.Mutex
+	table *table
+	raw   []byte
+	read  time.Time
 }
 
 func openRouteFile(path string, now func() time.Time) (*routeFile, error) {
@@ -101,7 +95,7 @@ func openRouteFile(path string, now func() time.Time) (*routeFile, error) {
 	if err != nil {
 		return nil, fmt.Errorf("agentpi: routes: %w", err)
 	}
-	if f.replicas, err = replicasOfRoutes(raw); err != nil {
+	if f.table, err = parseTable(raw); err != nil {
 		return nil, err
 	}
 	f.raw, f.read = raw, now()
@@ -110,52 +104,26 @@ func openRouteFile(path string, now func() time.Time) (*routeFile, error) {
 
 // current answers from memory, and rereads at most once per routesRefresh. A bad
 // or missing file changes nothing, so a typo can't stop live calls.
-func (f *routeFile) current() map[string]string {
+func (f *routeFile) current() *table {
 	f.mu.Lock()
 	defer f.mu.Unlock()
 	if f.now().Sub(f.read) < routesRefresh {
-		return f.replicas
+		return f.table
 	}
 	f.read = f.now()
 	raw, err := os.ReadFile(f.path)
 	if err != nil {
 		slog.Warn("routes file unreadable, keeping the last good routes", "error", err)
-		return f.replicas
+		return f.table
 	}
 	if bytes.Equal(raw, f.raw) {
-		return f.replicas
+		return f.table
 	}
-	replicas, err := replicasOfRoutes(raw)
+	t, err := parseTable(raw)
 	if err != nil {
 		slog.Warn("routes file invalid, keeping the last good routes", "error", err)
-		return f.replicas
+		return f.table
 	}
-	f.replicas, f.raw = replicas, raw
-	return f.replicas
-}
-
-// replicasOfRoutes maps each session ID prefix, <pool>.<replica>, to its endpoint.
-func replicasOfRoutes(raw []byte) (map[string]string, error) {
-	var doc struct {
-		Pools map[string]struct {
-			Replicas map[string]string `json:"replicas"`
-		} `json:"pools"`
-	}
-	if err := json.Unmarshal(raw, &doc); err != nil {
-		return nil, fmt.Errorf("agentpi: routes: %w", err)
-	}
-	replicas := map[string]string{}
-	for pool, config := range doc.Pools {
-		for name, base := range config.Replicas {
-			target, err := url.JoinPath(base, "agent")
-			if err != nil || !strings.Contains(base, "://") {
-				return nil, fmt.Errorf("agentpi: routes: %s.%s has no valid url", pool, name)
-			}
-			replicas[pool+"."+name] = target
-		}
-	}
-	if len(replicas) == 0 {
-		return nil, fmt.Errorf("agentpi: routes: no pool has a replica")
-	}
-	return replicas, nil
+	f.table, f.raw = t, raw
+	return f.table
 }

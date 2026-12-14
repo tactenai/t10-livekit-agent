@@ -7,6 +7,8 @@ import (
 	"os"
 	"strconv"
 	"strings"
+
+	"github.com/xiant10/t10-modkit/config"
 )
 
 // LoadDotEnv reads KEY=VALUE pairs from path into the process environment,
@@ -74,21 +76,27 @@ type Config struct {
 	OpenAIAPIKey  string
 	OpenAIModel   string
 
-	// agent-pi LLM. AgentPiWhenBusy is what a message does when the agent is
-	// already working: "auto", "interrupt", "steer" or "followUp".
-	AgentPiURL      string
+	// The agent LLM (LLM_PROVIDER=agent_pi), reached through the same
+	// placement as text clients. AgentURL is ai-gateway-agent, which places
+	// every call; without it the worker places them itself from
+	// AgentControlURL's routes, AgentRoutesFile, or AgentURLs, in that order.
+	// AgentWhenBusy is what a message does when the agent is already working:
+	// "auto", "interrupt", "steer" or "followUp".
+	AgentURL        string
 	AgentURLs       string
 	AgentRoutesFile string
+	// AgentDefault is the agent a new call goes to when AgentURLs names several.
+	AgentDefault string
 	// AgentControlURL is t10-agent-control. When set, AgentRoutesFile and AgentURLs
 	// aren't read.
 	AgentControlURL string
 	// AgentControlCache keeps the last routes from control, so a worker that
 	// restarts while control is down still finds sessions.
 	AgentControlCache string
-	AgentPiProfile    string
-	AgentPiWhenBusy   string
-	// AgentPiSpeakProgress says the agent's acknowledgement before its answer.
-	AgentPiSpeakProgress bool
+	AgentProfile      string
+	AgentWhenBusy     string
+	// AgentSpeakProgress says the agent's acknowledgement before its answer.
+	AgentSpeakProgress bool
 
 	// Auth service credentials, which turn each caller's agent grant into a
 	// token for agent-pi.
@@ -197,14 +205,15 @@ func Load() Config {
 		OpenAIAPIKey:  getenv("OPENAI_API_KEY", ""),
 		OpenAIModel:   getenv("OPENAI_MODEL", "qwen-plus"),
 
-		AgentPiURL:           getenv("AGENT_PI_URL", "http://localhost:9800/agent"),
-		AgentURLs:            getenv("AGENT_URLS", ""),
-		AgentRoutesFile:      getenv("AGENT_ROUTES_FILE", ""),
-		AgentControlURL:      getenv("AGENT_CONTROL_URL", ""),
-		AgentControlCache:    getenv("AGENT_CONTROL_CACHE", ""),
-		AgentPiProfile:       getenv("AGENT_PI_PROFILE", "voice"),
-		AgentPiWhenBusy:      getenv("AGENT_PI_WHEN_BUSY", "auto"),
-		AgentPiSpeakProgress: getenv("AGENT_PI_SPEAK_PROGRESS", "true") != "false",
+		AgentURL:           getenv("AGENT_URL", ""),
+		AgentURLs:          getenv("AGENT_URLS", ""),
+		AgentRoutesFile:    getenv("AGENT_ROUTES_FILE", ""),
+		AgentDefault:       getenv("AGENT_DEFAULT", ""),
+		AgentControlURL:    getenv("AGENT_CONTROL_URL", ""),
+		AgentControlCache:  getenv("AGENT_CONTROL_CACHE", ""),
+		AgentProfile:       getenv("AGENT_PROFILE", "voice"),
+		AgentWhenBusy:      getenv("AGENT_WHEN_BUSY", "auto"),
+		AgentSpeakProgress: getenv("AGENT_SPEAK_PROGRESS", "true") != "false",
 
 		AuthURL:          getenv("AUTH_URL", "http://localhost:8081"),
 		AuthClientID:     getenv("AUTH_CLIENT_ID", "t10-livekit-agent"),
@@ -236,3 +245,16 @@ func Load() Config {
 		OTELExporterEndpoint: getenv("OTEL_EXPORTER_OTLP_ENDPOINT", ""),
 	}
 }
+
+// removedSettings are settings this worker no longer reads, with what replaced
+// them. Leaving one set stops the start, so a stale .env or manifest shows.
+var removedSettings = map[string]string{
+	"AGENT_PI_URL":            "AGENT_URL (ai-gateway-agent) or AGENT_URLS",
+	"AGENT_PI_PROFILE":        "AGENT_PROFILE",
+	"AGENT_PI_WHEN_BUSY":      "AGENT_WHEN_BUSY",
+	"AGENT_PI_SPEAK_PROGRESS": "AGENT_SPEAK_PROGRESS",
+	"AGENT_PI_DOCKER_URL":     "AGENT_DOCKER_URL",
+}
+
+// Check refuses a removed setting, naming what to set instead.
+func Check() error { return config.RemovedAll(removedSettings) }

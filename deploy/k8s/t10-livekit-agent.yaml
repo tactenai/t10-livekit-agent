@@ -5,7 +5,7 @@
 # A stop lets calls finish: terminationGracePeriodSeconds must exceed
 # VOICE_DRAIN_SECONDS.
 #
-# AGENT_URLS needs an entry per agent-pi replica. The secret holds REDIS_URL,
+# AGENT_URL is ai-gateway-agent, which places calls. The secret holds REDIS_URL,
 # LIVEKIT_API_KEY, LIVEKIT_API_SECRET, AUTH_CLIENT_SECRET and DASHSCOPE_API_KEY.
 apiVersion: apps/v1
 kind: Deployment
@@ -55,10 +55,9 @@ spec:
               value: ws://livekit.t10.svc.cluster.local:18200
             - name: LLM_PROVIDER
               value: agent_pi
-            - name: AGENT_PI_URL
-              value: http://agent-pi-0.agent-pi.t10.svc.cluster.local:18100/agent
-            - name: AGENT_URLS
-              value: assistant.agent-pi-0=http://agent-pi-0.agent-pi.t10.svc.cluster.local:18100
+            # Calls are placed by ai-gateway-agent, like every text client's.
+            - name: AGENT_URL
+              value: http://ai-gateway-agent.t10.svc.cluster.local:18090/agent
             - name: AUTH_URL
               value: http://auth-server.t10.svc.cluster.local:18000
             - name: VOICE_DRAIN_SECONDS

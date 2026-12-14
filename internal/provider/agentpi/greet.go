@@ -65,7 +65,11 @@ func (l *LLM) Greet(ctx context.Context, req provider.GreetRequest, onToken func
 	if err != nil {
 		return "", fmt.Errorf("agentpi: marshal session.greet: %w", err)
 	}
-	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, l.urlFor(id), bytes.NewReader(body))
+	target, err := l.urlFor(id)
+	if err != nil {
+		return "", err
+	}
+	httpReq, err := http.NewRequestWithContext(ctx, http.MethodPost, target, bytes.NewReader(body))
 	if err != nil {
 		return "", fmt.Errorf("agentpi: build session.greet: %w", err)
 	}
@@ -73,7 +77,7 @@ func (l *LLM) Greet(ctx context.Context, req provider.GreetRequest, onToken func
 	if req.Prepare {
 		accept = "application/json"
 	}
-	if err := l.setHeaders(ctx, httpReq, id, accept); err != nil {
+	if err := l.setHeaders(ctx, httpReq, id, "session.greet", accept); err != nil {
 		return "", err
 	}
 	setTraceparent(ctx, httpReq)

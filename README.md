@@ -1,21 +1,39 @@
 # t10 LiveKit Agent
 
-A high-performance, real-time voice agent orchestration service built in Go on top of [LiveKit](https://livekit.io).
+A real-time voice agent written in Go: it joins [LiveKit](https://livekit.io) rooms and talks with people, streaming speech-to-text, an LLM and text-to-speech, and stops talking the moment the caller does.
 
-## Project Description
+[![test](https://github.com/xiant10/t10-livekit-agent/actions/workflows/test.yml/badge.svg)](https://github.com/xiant10/t10-livekit-agent/actions/workflows/test.yml)
+[![License: Apache-2.0](https://img.shields.io/badge/license-Apache--2.0-blue.svg)](LICENSE)
+![Go](https://img.shields.io/badge/Go-1.27-00add8.svg)
 
-**t10 LiveKit Agent** orchestrates low-latency, full-duplex conversational voice sessions between human participants and AI agents. Connecting as a WebRTC participant in LiveKit rooms, it manages a modular streaming pipeline across Speech-to-Text (STT), Large Language Models (LLM), and Text-to-Speech (TTS), featuring responsive Voice Activity Detection (VAD) and immediate barge-in interruption.
+## Why this one
 
-### Key Capabilities
+- **Go, end to end.** LiveKit's own Agents framework is for Python and Node.js. This is a voice agent for teams who run Go: one process, plain environment variables, OpenTelemetry built in.
+- **Barge-in that works.** When the caller starts speaking, in-flight LLM and TTS work is cancelled and queued audio is dropped, and the engine's race tests hold it to that.
+- **Three ways to talk in one room.** Live calls (full-duplex audio), voice messages (audio in, spoken reply out) and text chat, sharing one conversation.
+- **Bring your own models.** STT, LLM and TTS are interfaces. Adapters ship for any OpenAI-compatible LLM, OpenAI speech, and Alibaba DashScope / Qwen realtime speech.
+- **Transport-agnostic engine.** `internal/engine` handles turn taking, buffering and interruption with no WebRTC or LiveKit in it, so it's testable on its own.
 
-- **Three Modalities in One Room**:
-  - **Live Calls**: Real-time bidirectional WebRTC audio with streaming STT, LLM generation, sentence chunking, parallel TTS synthesis, and barge-in handling.
-  - **Voice Messages**: Single-turn audio message processing (inbound audio stream → outbound speech reply).
-  - **Text Chat**: Fast text messaging with streaming replies and synchronized conversation memory.
-- **Transport-Agnostic Engine**: `internal/engine` manages conversation history, turn taking, audio buffering, and barge-in state without WebRTC or LiveKit coupling.
-- **Pluggable Model Providers**: Clean interfaces for STT, LLM, and TTS with built-in adapters for Alibaba DashScope / Qwen Realtime and OpenAI-compatible endpoints.
-- **Sub-Second Barge-in**: Rapid cancellation of in-flight LLM/TTS generation and instant audio buffer clearing upon detected caller speech.
-- **Observability**: Context-propagated distributed tracing and metrics via OpenTelemetry.
+It is part of [t10](https://github.com/xiant10/t10-quickstart), a platform for running AI agents for a team, where it can also hand each turn to a full agent (`LLM_PROVIDER=agent_pi`). On its own it calls the LLM directly.
+
+## Quick start
+
+You need Go 1.27.4 (an older Go downloads it), Docker for the LiveKit dev server, the Opus libraries, and a model key: an OpenAI key covers all three of STT, LLM and TTS.
+
+```bash
+brew install opus opusfile pkgconf      # Debian/Ubuntu: apt-get install libopus-dev libopusfile-dev pkg-config
+git clone https://github.com/xiant10/t10-livekit-agent && cd t10-livekit-agent
+cp .env.example .env                    # then set, for OpenAI:
+#   STT_PROVIDER=openai  TTS_PROVIDER=openai
+#   OPENAI_BASE_URL=https://api.openai.com/v1  OPENAI_API_KEY=sk-...  OPENAI_MODEL=gpt-4.1-mini
+docker compose up -d livekit-server     # LiveKit dev server on ws://localhost:8890; give it a few seconds
+go run ./cmd/t10-livekit-agent          # joins any room with someone in it
+
+# In another terminal: talk to it
+go run ./cmd/testclient text -room demo -msg "Hello! Tell me about yourself."
+```
+
+Keep the `.env.example` defaults (`qwen` for STT and TTS) to use DashScope instead: set `DASHSCOPE_API_KEY`, and `OPENAI_*` to DashScope's compatible endpoint, as the example file does. [Using the test client](#using-the-test-client) shows voice messages and simulated live calls with barge-in.
 
 ---
 
@@ -23,13 +41,13 @@ A high-performance, real-time voice agent orchestration service built in Go on t
 
 - **Three Modalities in One Room**:
   - **Live Calls**: Real-time bidirectional WebRTC audio with streaming STT, LLM generation, sentence chunking, parallel TTS synthesis, and barge-in handling.
-  - **Voice Messages**: Single-turn audio message processing (inbound audio file/stream $\rightarrow$ outbound speech reply).
+  - **Voice Messages**: Single-turn audio message processing (inbound audio file/stream → outbound speech reply).
   - **Text Chat**: Fast text messaging with streaming replies and synchronized conversation memory.
 - **Transport-Agnostic Engine**:
   - `internal/engine` manages conversation history, turn taking, audio buffering, and barge-in state without any dependency on WebRTC or LiveKit.
 - **Pluggable Model Providers**:
   - Clean interfaces for `STTProvider`, `LLMProvider`, and `TTSProvider`.
-  - Built-in support for OpenAI-compatible endpoints and Alibaba DashScope / Qwen Realtime APIs.
+  - Built-in support for OpenAI-compatible endpoints, OpenAI speech, and Alibaba DashScope / Qwen Realtime APIs.
 - **Barge-in / Interruption Support**:
   - Rapid cancellation of in-flight LLM/TTS generation and instant playback drain when caller speech is detected.
 - **Built-in Observability**:
@@ -75,50 +93,12 @@ A high-performance, real-time voice agent orchestration service built in Go on t
 
 ---
 
-## Prerequisites
+## Run everything with Docker Compose
 
-- **Go**: 1.27.4, as `go.mod` says; an older Go downloads it
-- **Native Audio Libraries** (required for cgo Opus bindings on host):
-  - **macOS**: `brew install opus opusfile pkgconf`
-  - **Debian / Ubuntu**: `apt-get install libopus-dev libopusfile-dev pkg-config`
-- **Docker & Docker Compose** (optional, for running LiveKit and observability locally)
+`docker compose up --build` runs the LiveKit dev server, the agent and a Grafana observability stack, with the keys in `.env`:
 
----
-
-## Quickstart
-
-### 1. Configuration
-
-Copy the example environment configuration:
-
-```bash
-cp .env.example .env
-```
-
-Edit `.env` to configure your API keys (e.g., `DASHSCOPE_API_KEY`, `OPENAI_API_KEY`) and LiveKit server credentials.
-
-### 2. Run with Docker Compose
-
-Run the entire stack including LiveKit dev server, agent, and Grafana observability:
-
-```bash
-docker compose up --build
-```
-
-- **LiveKit Server**: `http://localhost:7880`
+- **LiveKit Server**: `ws://localhost:8890` (host ports 8890-8892, so it doesn't collide with another LiveKit dev server)
 - **Grafana Dashboard**: `http://localhost:3002`
-
-### 3. Run Locally (Development)
-
-Alternatively, run only the LiveKit server in Docker and execute the agent directly on your machine:
-
-```bash
-# Terminal 1: Start LiveKit dev server
-docker compose up livekit-server
-
-# Terminal 2: Run agent on host
-go run ./cmd/t10-livekit-agent
-```
 
 The agent joins every room with someone in it within about a second, and leaves
 five seconds after it empties. Run one process per LiveKit server: a second would
@@ -164,9 +144,9 @@ go test -race ./internal/engine -run TestLiveCallController_BargeIn
 ## Project Structure
 
 ```
-t10-agent/
+t10-livekit-agent/
 ├── cmd/
-│   ├── agent/             # Voice agent main entrypoint
+│   ├── t10-livekit-agent/ # Voice agent main entrypoint
 │   └── testclient/        # CLI client for testing text, voice, and live calls
 ├── deploy/                # Deployment configs and Prometheus/Grafana provisions
 ├── docs/                  # Detailed design and UX specifications
@@ -175,6 +155,7 @@ t10-agent/
 │   └── text-voice-ux.md   # Text and voice message UX guidelines
 ├── internal/
 │   ├── audio/             # PCM/WAV processing, Opus codec bindings, and VAD
+│   ├── authclient/        # Service tokens from t10's auth server (agent_pi mode)
 │   ├── config/            # Environment and runtime configuration
 │   ├── engine/            # Transport-agnostic conversation & turn pipeline
 │   ├── livekit/           # LiveKit room adapter and track subscriber

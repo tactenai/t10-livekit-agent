@@ -1,5 +1,7 @@
 # t10 LiveKit Agent
 
+> **Part of [t10](https://github.com/tactenai/t10)**, the self-hosted platform for AI agents that act for a whole team, each with the permissions of the person who asked. Start there to run everything in about five minutes, and star it if it helps.
+
 A real-time voice agent written in Go: it joins [LiveKit](https://livekit.io) rooms and talks with people, streaming speech-to-text, an LLM and text-to-speech, and stops talking the moment the caller does.
 
 [![test](https://github.com/tactenai/t10-livekit-agent/actions/workflows/test.yml/badge.svg)](https://github.com/tactenai/t10-livekit-agent/actions/workflows/test.yml)
@@ -14,7 +16,7 @@ A real-time voice agent written in Go: it joins [LiveKit](https://livekit.io) ro
 - **Bring your own models.** STT, LLM and TTS are interfaces. Adapters ship for any OpenAI-compatible LLM, OpenAI speech, and Alibaba DashScope / Qwen realtime speech.
 - **Transport-agnostic engine.** `internal/engine` handles turn taking, buffering and interruption with no WebRTC or LiveKit in it, so it's testable on its own.
 
-It is part of [t10](https://github.com/tactenai/t10-quickstart), a platform for running AI agents for a team, where it can also hand each turn to a full agent (`LLM_PROVIDER=agent_pi`). On its own it calls the LLM directly.
+It is part of [t10](https://github.com/tactenai/t10), a platform for running AI agents for a team, where it can also hand each turn to a full agent (`LLM_PROVIDER=agent_pi`). On its own it calls the LLM directly.
 
 ## Quick start
 

@@ -1,18 +1,18 @@
 package docsmcp
 
 import (
-	"bufio"
-	"bytes"
+	"context"
 	"encoding/json"
 	"errors"
 	"fmt"
 	"io"
 	"io/fs"
 	"net/http"
-	"slices"
 	"sort"
 	"strings"
 	"time"
+
+	"github.com/tactenai/t10-modkit/mcpserver"
 )
 
 // Route is where every image serves its docs.
@@ -46,6 +46,7 @@ type Handler struct {
 	docs map[string]*Doc
 	ids  []string
 	spec *spec
+	mcp  *mcpserver.Server
 }
 
 // New reads the docs once. A doc with broken front matter is an error, so a
@@ -75,7 +76,27 @@ func New(o Options) (*Handler, error) {
 	} else if !errors.Is(err, fs.ErrNotExist) {
 		return nil, err
 	}
+	h.mcp = mcpserver.New(mcpserver.Options{
+		Name: o.Component, Title: o.Component + " docs", Version: o.Version,
+		Instructions: fmt.Sprintf("The docs of %s for people building on t10. Start with docs_overview, then docs_search or docs_read.", o.Component),
+		// The docs are public and the same for everyone.
+		Public: true,
+		Tools:  func(context.Context) ([]map[string]any, error) { return h.tools(), nil },
+		Call: func(_ context.Context, name string, args json.RawMessage) (any, error) {
+			return outcome(h.call(name, args))
+		},
+		Resources: func(context.Context) ([]map[string]any, error) { return h.resources(), nil },
+		Read:      func(_ context.Context, uri string) (any, error) { return outcome(h.read(uri)) },
+	})
 	return h, nil
+}
+
+// outcome is a result or a JSON-RPC error as mcpserver takes them.
+func outcome(result any, code int, message string) (any, error) {
+	if code != 0 {
+		return nil, &mcpserver.Error{Code: code, Message: message}
+	}
+	return result, nil
 }
 
 // order puts guides first, then references, then designs.
@@ -92,122 +113,14 @@ func (h *Handler) Docs() []Doc {
 	return out
 }
 
-// Versions are the MCP protocol versions t10's servers speak, newest first.
-var Versions = []string{"2025-11-25", "2025-06-18", "2025-03-26", "2024-11-05"}
-
-var versions = Versions
-
-// Negotiate is the version to answer an initialize with: the client's when it's
-// one of Versions, else the newest.
-func Negotiate(params json.RawMessage) string {
-	var p struct {
-		ProtocolVersion string `json:"protocolVersion"`
-	}
-	_ = json.Unmarshal(params, &p)
-	if slices.Contains(Versions, p.ProtocolVersion) {
-		return p.ProtocolVersion
-	}
-	return Versions[0]
-}
-
 const (
-	parseError     = -32700
-	invalidRequest = -32600
-	methodNotFound = -32601
-	invalidParams  = -32602
-	notFound       = -32002
-	maxBody        = 64 << 10
+	methodNotFound = mcpserver.CodeMethodNotFound
+	invalidParams  = mcpserver.CodeInvalidParams
 )
 
-type message struct {
-	JSONRPC string          `json:"jsonrpc"`
-	ID      json.RawMessage `json:"id"`
-	Method  string          `json:"method"`
-	Params  json.RawMessage `json:"params"`
-}
-
-// ServeHTTP takes one JSON-RPC message per POST, with no session or stream. It
-// needs no token and ignores one. It refuses a request a browser page sent, as
-// the protocol asks, so a local server can't be reached by DNS rebinding.
-func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) {
-	if r.Method != http.MethodPost {
-		w.Header().Set("Allow", http.MethodPost)
-		http.Error(w, "this route takes POST", http.StatusMethodNotAllowed)
-		return
-	}
-	if r.Header.Get("Origin") != "" {
-		http.Error(w, "this route doesn't serve browsers", http.StatusForbidden)
-		return
-	}
-	var m message
-	if err := json.NewDecoder(http.MaxBytesReader(w, r.Body, maxBody)).Decode(&m); err != nil {
-		writeError(w, http.StatusBadRequest, nil, parseError, "the body isn't a JSON-RPC message")
-		return
-	}
-	if m.ID == nil {
-		w.WriteHeader(http.StatusAccepted)
-		return
-	}
-	if m.JSONRPC != "2.0" || m.Method == "" {
-		writeError(w, http.StatusOK, m.ID, invalidRequest, "not a JSON-RPC 2.0 request")
-		return
-	}
-	result, code, msg := h.answer(m)
-	if code != 0 {
-		writeError(w, http.StatusOK, m.ID, code, msg)
-		return
-	}
-	writeJSON(w, http.StatusOK, map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result})
-}
-
-func (h *Handler) answer(m message) (any, int, string) {
-	switch m.Method {
-	case "initialize":
-		var p struct {
-			ProtocolVersion string `json:"protocolVersion"`
-		}
-		if len(m.Params) > 0 && json.Unmarshal(m.Params, &p) != nil {
-			return nil, invalidParams, "params aren't valid"
-		}
-		version := versions[0]
-		if slices.Contains(versions, p.ProtocolVersion) {
-			version = p.ProtocolVersion
-		}
-		return map[string]any{
-			"protocolVersion": version,
-			"capabilities":    map[string]any{"tools": map[string]any{}, "resources": map[string]any{}},
-			"serverInfo":      map[string]any{"name": h.opts.Component, "title": h.opts.Component + " docs", "version": h.opts.Version},
-			"instructions":    fmt.Sprintf("The docs of %s for people building on t10. Start with docs_overview, then docs_search or docs_read.", h.opts.Component),
-		}, 0, ""
-	case "ping":
-		return map[string]any{}, 0, ""
-	case "tools/list":
-		return map[string]any{"tools": h.tools()}, 0, ""
-	case "tools/call":
-		var p struct {
-			Name      string          `json:"name"`
-			Arguments json.RawMessage `json:"arguments"`
-		}
-		if json.Unmarshal(m.Params, &p) != nil || p.Name == "" {
-			return nil, invalidParams, "params need a tool name"
-		}
-		return h.call(p.Name, p.Arguments)
-	case "resources/list":
-		return map[string]any{"resources": h.resources()}, 0, ""
-	case "resources/read":
-		var p struct {
-			URI string `json:"uri"`
-		}
-		if json.Unmarshal(m.Params, &p) != nil || p.URI == "" {
-			return nil, invalidParams, "params need a uri"
-		}
-		return h.read(p.URI)
-	case "resources/templates/list":
-		return map[string]any{"resourceTemplates": []any{}}, 0, ""
-	default:
-		return nil, methodNotFound, "unknown method"
-	}
-}
+// ServeHTTP answers MCP as every t10 server does (mcpserver). It needs no token
+// and ignores one.
+func (h *Handler) ServeHTTP(w http.ResponseWriter, r *http.Request) { h.mcp.ServeHTTP(w, r) }
 
 func object(required []string, properties map[string]any) map[string]any {
 	return map[string]any{"type": "object", "properties": properties, "required": required, "additionalProperties": false}
@@ -397,7 +310,7 @@ func (h *Handler) read(uri string) (any, int, string) {
 	id, ok := strings.CutPrefix(uri, "t10://"+h.opts.Component+"/")
 	d, found := h.docs[id]
 	if !ok || !found {
-		return nil, notFound, "unknown resource"
+		return nil, invalidParams, "unknown resource"
 	}
 	return map[string]any{"contents": []map[string]any{{"uri": uri, "mimeType": "text/markdown", "text": d.body}}}, 0, ""
 }
@@ -408,16 +321,6 @@ func result(text string, structured map[string]any) map[string]any {
 
 func failure(text string) map[string]any {
 	return map[string]any{"content": []map[string]any{{"type": "text", "text": text}}, "isError": true}
-}
-
-func writeJSON(w http.ResponseWriter, status int, v any) {
-	w.Header().Set("Content-Type", "application/json")
-	w.WriteHeader(status)
-	_ = json.NewEncoder(w).Encode(v)
-}
-
-func writeError(w http.ResponseWriter, status int, id json.RawMessage, code int, msg string) {
-	writeJSON(w, status, map[string]any{"jsonrpc": "2.0", "id": id, "error": map[string]any{"code": code, "message": msg}})
 }
 
 // Wrap answers Route with the docs and passes every other request to next, so an
@@ -446,44 +349,32 @@ func DocsOnly(args []string, h *Handler) (bool, error) {
 // ServeStdio answers the same messages over stdio, one JSON object per line, for
 // a command-line tool that has no server.
 func (h *Handler) ServeStdio(in io.Reader, out io.Writer) error {
-	scanner := bufio.NewScanner(in)
-	scanner.Buffer(make([]byte, 0, maxBody), maxBody)
-	enc := json.NewEncoder(out)
-	for scanner.Scan() {
-		line := bytes.TrimSpace(scanner.Bytes())
-		if len(line) == 0 {
-			continue
-		}
-		var m message
-		if err := json.Unmarshal(line, &m); err != nil {
-			if err := enc.Encode(map[string]any{"jsonrpc": "2.0", "id": nil, "error": map[string]any{"code": parseError, "message": "the line isn't a JSON-RPC message"}}); err != nil {
-				return err
-			}
-			continue
-		}
-		if m.ID == nil {
-			continue
-		}
-		var reply map[string]any
-		if m.JSONRPC != "2.0" || m.Method == "" {
-			reply = map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": invalidRequest, "message": "not a JSON-RPC 2.0 request"}}
-		} else if result, code, msg := h.answer(m); code != 0 {
-			reply = map[string]any{"jsonrpc": "2.0", "id": m.ID, "error": map[string]any{"code": code, "message": msg}}
-		} else {
-			reply = map[string]any{"jsonrpc": "2.0", "id": m.ID, "result": result}
-		}
-		if err := enc.Encode(reply); err != nil {
-			return err
-		}
-	}
-	return scanner.Err()
+	return h.mcp.ServeStdio(context.Background(), in, out)
 }
 
-// Answer handles one request in process, as ServeHTTP would: its result, or a
+// Answer handles one tools or resources request in process: its result, or a
 // JSON-RPC error code and message. A server that combines several components'
 // docs uses it for the ones it carries itself.
 func (h *Handler) Answer(method string, params json.RawMessage) (result any, code int, msg string) {
-	return h.answer(message{JSONRPC: "2.0", ID: json.RawMessage("1"), Method: method, Params: params})
+	var p struct {
+		Name      string          `json:"name"`
+		Arguments json.RawMessage `json:"arguments"`
+		URI       string          `json:"uri"`
+	}
+	if len(params) > 0 && json.Unmarshal(params, &p) != nil {
+		return nil, invalidParams, "params aren't valid"
+	}
+	switch method {
+	case "tools/list":
+		return map[string]any{"tools": h.tools()}, 0, ""
+	case "tools/call":
+		return h.call(p.Name, p.Arguments)
+	case "resources/list":
+		return map[string]any{"resources": h.resources()}, 0, ""
+	case "resources/read":
+		return h.read(p.URI)
+	}
+	return nil, methodNotFound, "unknown method"
 }
 
 // Component is the name this handler serves as.

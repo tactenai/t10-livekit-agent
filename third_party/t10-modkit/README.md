@@ -5,7 +5,8 @@
 Shared Go plumbing for t10's services: live org reads (`people`), random IDs
 (`ids`), keyset cursors (`page`), Postgres migrations (`pgdb`), request traces
 (`telemetry`), JSON bodies and the error body (`httpjson`), web sign-in
-(`websession`), the app frame (`frame`), docs over MCP (`docsmcp`), a module's
+(`websession`), the app frame (`frame`), MCP servers
+(`mcpserver`), docs over MCP (`docsmcp`), a module's
 ontology, with its stores and clients (`ontology`), what every business module's
 service answers (`module`), the service's own token (`svcauth`), a reader for
 other services' feeds (`feed`), a module event emitter (`events`), shared
